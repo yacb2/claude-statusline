@@ -32,24 +32,29 @@ pct_color() {
 
 # Context colour: absolute depth, not percentage of window.
 #
-# On a 1M model, percentage-of-window is the wrong denominator — 400k reads as
-# 40% and colours green, while measurement over 674 Opus 5 sessions puts 88% of
-# all input spend above 150k and turns at 400k running 1.55x slower than the same
-# session's own sub-100k baseline. Overflow is not the binding constraint; depth
-# is. Bands:
-#   <200k  green   nothing to do
-#   200k   yellow  start looking for an exit
-#   250k   orange  hand off at the next boundary — end of phase, after a commit
-#   300k   red     hand off now
+# On a 1M model, percentage-of-window is the wrong denominator: 400k reads as
+# 40% and colours green. Overflow is not the binding constraint; depth is.
+# Bands (match the aidex context-depth nudge, v1.44.0):
+#   <300k  green   nothing to do
+#   300k   yellow  start looking for an exit
+#   350k   orange  hand off at the next boundary: end of phase, after a commit
+#   400k   red     hand off now
+#
+# Why 300k (2026-11-12 decision; raised from 200k/250k/300k): the Opus 5 bases
+# for the old bands (a 1.41x slowdown, spend concentrated above 300k; earlier
+# history: 1.55x slower at 400k, 88% of spend above 150k over 674 Opus 5
+# sessions) are gone on Opus 5.5 and Fable 5.x. Failure signals do not rise up
+# to 300k and early-fact recall holds to about 600k. Reasoning quality above
+# 300k is unmeasured, so the bands start there.
 #
 # Percentage still governs on small-window models, where 150k really is nearly
 # full. Take whichever of the two reads more urgent, so neither case is wrong.
 depth_color() {
   _tok=$1; _pct=$2
   _lvl=0
-  [ "$_tok" -ge 200000 ] && _lvl=1
-  [ "$_tok" -ge 250000 ] && _lvl=2
-  [ "$_tok" -ge 300000 ] && _lvl=3
+  [ "$_tok" -ge 300000 ] && _lvl=1
+  [ "$_tok" -ge 350000 ] && _lvl=2
+  [ "$_tok" -ge 400000 ] && _lvl=3
   _p=$(printf '%.0f' "$_pct")
   [ "$_p" -ge 70 ] && [ "$_lvl" -lt 1 ] && _lvl=1
   [ "$_p" -ge 85 ] && [ "$_lvl" -lt 2 ] && _lvl=2
