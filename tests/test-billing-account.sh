@@ -2,9 +2,9 @@
 unset CLAUDE_CONFIG_DIR   # the suites choose their own config dir; never inherit the caller's
 # Tests for the per-billing-account quota cache.
 #
-# A token account (env.CLAUDE_TOKEN_ACCOUNT in <config dir>/settings.json, written by a
-# token-switch script) bills instead of the login inside the SAME config dir. The quota
-# cache and the weekly history are therefore kept per billing account:
+# A token account (CLAUDE_TOKEN_ACCOUNT in the session's own environment, which a token-switch
+# script puts in <config dir>/settings.json env) bills instead of the login inside the SAME
+# config dir. The quota cache and the weekly history are therefore kept per billing account:
 #   login          rate-limits-cache.json          aidex/quota-history.jsonl,  quota-current.json
 #   token account  rate-limits-cache.<acct>.json   aidex/quota-history.<acct>.jsonl, quota-current.<acct>.json
 # (the account name is reduced to [A-Za-z0-9_-] for the file names).
@@ -40,16 +40,18 @@ fresh() { n=$((n + 1)); FIX="$ROOT/$n"; A="$FIX/.claude"; mkdir -p "$A"; respons
 response_at() { # epoch of the last real assistant response
   printf '{"type":"assistant","timestamp":%s,"message":{"usage":{"input_tokens":100}}}\n' "$(iso "$1")" > "$FIX/t.jsonl"
 }
-account() { # "" = login; written at the switch time T
+switch() { # settings.json names $1 ("" = login), written at the switch time T
   if [ -n "$1" ]; then printf '{"env":{"CLAUDE_TOKEN_ACCOUNT":"%s"}}\n' "$1" > "$A/settings.json"
   else echo '{}' > "$A/settings.json"; fi
   touch -t "$(stamp $T)" "$A/settings.json"
 }
+session() { SESS="$1"; }          # the account in the session's own environment ("" = login)
+account() { switch "$1"; session "$1"; }
 both() { printf ',"rate_limits":{"five_hour":{"used_percentage":80,"resets_at":%s},"seven_day":{"used_percentage":50,"resets_at":%s}}' "$in_3h" "$1"; }
 week() { printf ',"rate_limits":{"seven_day":{"used_percentage":%s,"resets_at":%s}}' "$1" "$2"; }
 run() { # extra payload members -> line 1, colours stripped
   printf '{"model":{"display_name":"Claude Opus 4.8"},"workspace":{"current_dir":"%s"},"transcript_path":"%s"%s}' "$FIX" "$FIX/t.jsonl" "$1" \
-    | HOME="$FIX" sh "$SCRIPT" | sed -n '1p' | sed 's/\x1b\[[0-9;]*m//g'
+    | HOME="$FIX" CLAUDE_TOKEN_ACCOUNT="$SESS" sh "$SCRIPT" | sed -n '1p' | sed 's/\x1b\[[0-9;]*m//g'
 }
 no_five() { [ ! -e "$1" ] || ! jq -e '.rate_limits.five_hour' "$1" >/dev/null 2>&1; }
 
@@ -132,6 +134,22 @@ response_at $((T - 500))
 out=$(run "$(week 90 $((in_5d + 86400)))")
 want "login: an old snapshot does not replace the cached window (5h)" "$out" "5h 80%"
 want "login: an old snapshot does not replace the cached window (7d)" "$out" "7d 50%"
+
+# ------------------------------------ 8. the session's own environment names the account, not settings.json
+# A switch back to the login removes the key from settings.json, but a session already running keeps
+# CLAUDE_TOKEN_ACCOUNT (and the token) in its environment and goes on billing that account.
+fresh; switch ""; session acct-b; response_at $((T + 400))
+out=$(run "$(week 63 $in_5d)")
+want "token session after the switch-off shows its own 7d" "$out" "7d 63%"
+[ -f "$A/rate-limits-cache.acct-b.json" ]; yes_ "token session after the switch-off writes its account's cache" $?
+[ ! -e "$A/rate-limits-cache.json" ]; yes_ "token session after the switch-off leaves the login cache alone" $?
+[ ! -e "$A/aidex/quota-history.jsonl" ]; yes_ "token session after the switch-off writes no login history" $?
+# Settings naming a token account do not make a login session (no key in its environment) bill it.
+fresh; switch acct-a; session ""; response_at $((T + 400))
+out=$(run "$(week 8 $in_5d)")
+want "login session under a token switch shows its own 7d" "$out" "7d 8%"
+[ -f "$A/rate-limits-cache.json" ]; yes_ "login session under a token switch writes the login cache" $?
+[ ! -e "$A/rate-limits-cache.acct-a.json" ]; yes_ "login session under a token switch leaves the token cache alone" $?
 
 [ "$fails" -eq 0 ] && { echo; echo "ALL PASS"; exit 0; }
 echo; echo "$fails FAILED"; exit 1

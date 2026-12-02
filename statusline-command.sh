@@ -298,15 +298,19 @@ fmt_left() {
 #   Liveness is decided BEFORE the tie-break: an expired cached window with a
 #     later taken_at once beat the live one and emptied the slot ("5h —" while
 #     the session held data), flapping as sessions alternated renders.
-# Per billing account: a token account (settings env CLAUDE_TOKEN_ACCOUNT) bills instead of the login
+# Per billing account: a token account (CLAUDE_TOKEN_ACCOUNT) bills instead of the login
 # inside the same config dir, so it gets its own cache, suffixed .<account>; the login keeps the plain
 # name (2026-12-02: the login's 5h % showed while a token account without a 5h window was billing).
-# Running sessions switch account on their next request (measured 2026-11-23), so a snapshot that no real
+# The account is the session's own environment, which Claude Code passes to this script, never
+# settings.json: a switch back to the login only removes the key there, and sessions already running
+# keep it, and the token, in their environment and go on billing that account (live 2026-12-02: their
+# 7d % was merged into the login's cache and showed in every session).
+# A switch to a token reaches running sessions on their next request (measured 2026-11-23), so a snapshot that no real
 # response dates (empty depth_tok: never prompted, /clear-ed, no transcript: its taken_at is 0 or the newest
 # entry of any kind) or one taken at or before settings.json's mtime + 300 s grace (an idle session's last
 # snapshot, or a request in flight at the switch: live 2026-12-02, taken_at 6 s after the switch) may belong
 # to the previous account: not merged. A new session defers to the cache until its first response.
-tok_acct="$(jq -r '.env.CLAUDE_TOKEN_ACCOUNT // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null)"
+tok_acct="${CLAUDE_TOKEN_ACCOUNT:-}"
 set_mtime=$(date -r "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" +%s 2>/dev/null)
 [ -n "$depth_tok" ] || rate_limits="{}"
 case "$set_mtime" in ''|*[!0-9]*) ;; *) [ "$taken_at" -le "$((set_mtime + 300))" ] && rate_limits="{}" ;; esac
@@ -712,7 +716,7 @@ if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then acct_file="$CLAUDE_CONFIG_DIR/.claude.j
 else acct_file="$HOME/.claude.json"; fi
 acct=""; acct_email=""; acct_init=""
 [ -f "$acct_file" ] && eval "$(jq -r '.oauthAccount // {} | @sh "acct_email=\(.emailAddress // "" | tostring | ascii_downcase) acct_init=\([.displayName, .emailAddress] | map(select(type == "string" and . != "")) | (.[0] // "") | .[0:1] | ascii_upcase)"' "$acct_file" 2>/dev/null)"
-# A token switch that sets settings env CLAUDE_TOKEN_ACCOUNT bills another account than the login:
+# A session whose environment holds CLAUDE_TOKEN_ACCOUNT bills another account than the login:
 # show that account's initial instead.
 [ -n "$tok_acct" ] && [ -n "$acct_email" ] && acct_init="$(printf %s "$tok_acct" | cut -c1 | tr 'a-z' 'A-Z')"
 # Then the initial of the account an eval would use: a ~/.claude/scripts/eval-account.sh, if present,

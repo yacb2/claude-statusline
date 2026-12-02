@@ -8,8 +8,9 @@ unset CLAUDE_CONFIG_DIR   # the suites choose their own config dir; never inheri
 #     (case and stray spaces/CR in the list are ignored, a substring is not a match)
 #   any other email -> "P·<initial>", the display name's first letter upper-cased,
 #     the email's when the name is missing or empty
-#   a token switch (env.CLAUDE_TOKEN_ACCOUNT in the config dir's settings.json) bills
-#     another account than the login: its first letter replaces the profile initial
+#   a token account (CLAUDE_TOKEN_ACCOUNT in the session's own environment, not the config
+#     dir's settings.json) bills another account than the login: its first letter replaces
+#     the profile initial
 #   the first letter of the account ~/.claude/scripts/eval-account.sh prints (the account
 #     whose token an eval would use) follows the tag when that script exists
 #   no profile, no file -> no tag
@@ -31,10 +32,11 @@ eq()  { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected [$3], got [$2]
 # The tag: line 1 up to the model name, colours stripped. $1 = config dir ("" = unset).
 tag() {
   printf '{"model":{"display_name":"Claude Opus 4.8"},"workspace":{"current_dir":"%s"}}' "$FIX" \
-    | if [ -n "$1" ]; then HOME="$FIX" XDG_CONFIG_HOME="$FIX/cfg" CLAUDE_CONFIG_DIR="$1" sh "$SCRIPT"
-      else HOME="$FIX" XDG_CONFIG_HOME="$FIX/cfg" sh "$SCRIPT"; fi \
+    | if [ -n "$1" ]; then HOME="$FIX" XDG_CONFIG_HOME="$FIX/cfg" CLAUDE_CONFIG_DIR="$1" CLAUDE_TOKEN_ACCOUNT="$SESS" sh "$SCRIPT"
+      else HOME="$FIX" XDG_CONFIG_HOME="$FIX/cfg" CLAUDE_TOKEN_ACCOUNT="$SESS" sh "$SCRIPT"; fi \
     | sed -n '1p' | sed 's/\x1b\[[0-9;]*m//g' | sed 's/Opus 4\.8.*//'
 }
+SESS=""   # the session's CLAUDE_TOKEN_ACCOUNT ("" = login)
 profile() { printf '%s\n' "$2" > "$1/.claude.json"; }   # <dir> <json>
 
 printf 'Boss@Work.example \r\n' > "$LIST"
@@ -68,8 +70,11 @@ rm -f "$FIX/work/.claude.json"
 eq "no account file: no tag" "$(tag "$FIX/work")" ""
 
 profile "$FIX/work" '{"oauthAccount":{"emailAddress":"boss@work.example","displayName":"Boss"}}'
+SESS=alice
+eq "token account in the session: its initial replaces the profile initial" "$(tag "$FIX/work")" "W·A "
+SESS=""
 printf '{"env":{"CLAUDE_TOKEN_ACCOUNT":"alice"}}\n' > "$FIX/work/settings.json"
-eq "token account: its initial replaces the profile initial" "$(tag "$FIX/work")" "W·A "
+eq "token account only in settings.json: the login session keeps the profile initial" "$(tag "$FIX/work")" "W·B "
 rm -f "$FIX/work/settings.json"
 
 mkdir -p "$FIX/.claude/scripts"
