@@ -26,9 +26,11 @@ eq()  { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected [$3], got [$2]
 
 now=$(date +%s)
 w1=$((now + 86400)); w2=$((now + 7 * 86400))
+# A snapshot only merges when a real assistant response dates it, so every render carries one.
+printf '{"type":"assistant","timestamp":%s,"message":{"usage":{"input_tokens":100}}}\n' "$(jq -n --argjson t "$((now - 10))" '$t | todate')" > "$FIX/transcript.jsonl"
 # Render with a seven_day window: $1 = resets_at, $2 = used_percentage.
 render() {
-  printf '{"model":{"display_name":"Claude Opus 4.8"},"workspace":{"current_dir":"%s"},"rate_limits":{"seven_day":{"used_percentage":%s,"resets_at":%s}}}' "$FIX" "$2" "$1" \
+  printf '{"model":{"display_name":"Claude Opus 4.8"},"workspace":{"current_dir":"%s"},"transcript_path":"%s","rate_limits":{"seven_day":{"used_percentage":%s,"resets_at":%s}}}' "$FIX" "$FIX/transcript.jsonl" "$2" "$1" \
     | HOME="$FIX" sh "$SCRIPT" >/dev/null 2>&1
 }
 

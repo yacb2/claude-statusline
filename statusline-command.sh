@@ -144,16 +144,13 @@ if [ -n "$transcript_p" ] && [ -f "$transcript_p" ]; then
   case "$depth_tok" in ''|*[!0-9]*) depth_tok="" ;; esac
   case "$taken_at" in ''|*[!0-9]*) taken_at="" ;; esac
 fi
-# No real response in the tail: the latest timestamped transcript entry dates the
-# snapshot instead. Observed 2026-10-10: a resumed, never-prompted session dated
-# "now" re-stamped its stale 7d 25% on every refresh over the live 35%.
-# Missing, empty or unreadable transcript: dated 0, so the snapshot only fills an
-# empty or expired slot. It used to be dated now, on the theory that a brand-new
-# session's snapshot is fresh; but a session opened and never prompted keeps no
-# transcript file for hours, and on 2026-10-15 one re-stamped its morning 7d 9% as
-# "now" every refresh over the live 13%, so the line flapped 13 <-> 9. A new session
-# now defers to the cache until its first response, which is one turn
-# (tests/test-rate-limits.sh case 9).
+# No real response in the tail (depth_tok empty): taken_at is the latest timestamped transcript entry of any
+# kind, or 0 for a missing, empty or unreadable transcript. Such a snapshot is dated by no response, so the
+# per-billing-account block below never merges it: after a token switch it may belong to the previous
+# account. Earlier rules were softer and each flapped: dating it "now" re-stamped a stale 7d 25% over the
+# live 35% (2026-10-10, resumed never-prompted session) and a stale 7d 9% over 13% (2026-10-15, a session
+# with no transcript file for hours). A session now shows the cache until its first response, one turn
+# (tests/test-rate-limits.sh cases 9 and 12).
 [ -n "$taken_at" ] || taken_at=0
 used_tokens=${depth_tok:-$total_input}
 
@@ -301,8 +298,22 @@ fmt_left() {
 #   Liveness is decided BEFORE the tie-break: an expired cached window with a
 #     later taken_at once beat the live one and emptied the slot ("5h —" while
 #     the session held data), flapping as sessions alternated renders.
-# Per config dir: each account (CLAUDE_CONFIG_DIR) keeps its own quota cache.
-rl_cache="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/rate-limits-cache.json"
+# Per billing account: a token account (settings env CLAUDE_TOKEN_ACCOUNT) bills instead of the login
+# inside the same config dir, so it gets its own cache, suffixed .<account>; the login keeps the plain
+# name (2026-12-02: the login's 5h % showed while a token account without a 5h window was billing).
+# Running sessions switch account on their next request (measured 2026-11-23), so a snapshot that no real
+# response dates (empty depth_tok: never prompted, /clear-ed, no transcript: its taken_at is 0 or the newest
+# entry of any kind) or one taken at or before settings.json's mtime + 300 s grace (an idle session's last
+# snapshot, or a request in flight at the switch: live 2026-12-02, taken_at 6 s after the switch) may belong
+# to the previous account: not merged. A new session defers to the cache until its first response.
+tok_acct="$(jq -r '.env.CLAUDE_TOKEN_ACCOUNT // empty' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null)"
+set_mtime=$(date -r "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" +%s 2>/dev/null)
+[ -n "$depth_tok" ] || rate_limits="{}"
+case "$set_mtime" in ''|*[!0-9]*) ;; *) [ "$taken_at" -le "$((set_mtime + 300))" ] && rate_limits="{}" ;; esac
+acct_sfx="$(printf %s "$tok_acct" | tr -cd 'A-Za-z0-9_-')"
+[ -n "$acct_sfx" ] && acct_sfx=".$acct_sfx"
+rl_cache="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/rate-limits-cache$acct_sfx.json"
+find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" -maxdepth 1 -name 'rate-limits-cache*.json.tmp.*' -mmin +1 -delete 2>/dev/null
 cached="{}"
 [ -f "$rl_cache" ] && cached=$(jq -c '.rate_limits // {}' "$rl_cache" 2>/dev/null)
 [ -n "$cached" ] || cached="{}"
@@ -343,12 +354,12 @@ wk_ok=""
 case "$week_reset" in ''|*[!0-9]*) ;; *) [ -n "$week" ] && wk_ok=1 ;; esac
 if [ -n "$wk_ok" ]; then
   qdir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/aidex"
-  qhist="$qdir/quota-history.jsonl"
-  qcur="$qdir/quota-current.json"
+  qhist="$qdir/quota-history$acct_sfx.jsonl"
+  qcur="$qdir/quota-current$acct_sfx.json"
   # A render killed while holding the lock would stop history for good: drop a lock older than 1 min.
   # A render killed between the tmp write and the mv leaves the tmp: same age rule.
   find "$qdir" -maxdepth 1 -name .qlock -mmin +1 -exec rmdir {} + 2>/dev/null
-  find "$qdir" -maxdepth 1 -name 'quota-current.json.tmp.*' -mmin +1 -delete 2>/dev/null
+  find "$qdir" -maxdepth 1 -name 'quota-current*.json.tmp.*' -mmin +1 -delete 2>/dev/null
   if mkdir -p "$qdir" 2>/dev/null && mkdir "$qdir/.qlock" 2>/dev/null; then
     if ! { [ -f "$qhist" ] && grep -q "\"resets_at\":$week_reset[,}]" "$qhist"; } 2>/dev/null; then
       prev=""
@@ -535,7 +546,7 @@ HOOKEOF
 fi
 
 # Anchored to workspace.project_dir (the session's starting directory), NOT
-# current_dir: a cd into another project or up to ~/Documents/projects would
+# current_dir: a cd into another project or up to a parent folder of all projects would
 # otherwise re-anchor the render and list every repo under that parent.
 if [ -z "$hide_git" ] && [ -n "$cwd" ] && [ -d "$cwd" ]; then
   search="$cwd"
@@ -701,12 +712,22 @@ if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then acct_file="$CLAUDE_CONFIG_DIR/.claude.j
 else acct_file="$HOME/.claude.json"; fi
 acct=""; acct_email=""; acct_init=""
 [ -f "$acct_file" ] && eval "$(jq -r '.oauthAccount // {} | @sh "acct_email=\(.emailAddress // "" | tostring | ascii_downcase) acct_init=\([.displayName, .emailAddress] | map(select(type == "string" and . != "")) | (.[0] // "") | .[0:1] | ascii_upcase)"' "$acct_file" 2>/dev/null)"
+# A token switch that sets settings env CLAUDE_TOKEN_ACCOUNT bills another account than the login:
+# show that account's initial instead.
+[ -n "$tok_acct" ] && [ -n "$acct_email" ] && acct_init="$(printf %s "$tok_acct" | cut -c1 | tr 'a-z' 'A-Z')"
+# Then the initial of the account an eval would use: a ~/.claude/scripts/eval-account.sh, if present,
+# prints it (P·AA = Ana logged in, Ana's eval token). The eval letter turns bold yellow when it
+# differs from the logged-in initial (P·AB).
+ev_init="$("$HOME/.claude/scripts/eval-account.sh" 2>/dev/null | cut -c1 | tr 'a-z' 'A-Z')"
 if [ -n "$acct_email" ]; then
   work_list="${XDG_CONFIG_HOME:-$HOME/.config}/claude-statusline/work-accounts"
   if [ -f "$work_list" ] && tr -d ' \r' < "$work_list" | tr 'A-Z' 'a-z' | grep -qxF -- "$acct_email"; then
-    acct="${BOLD}${CYAN}W${RESET} "
+    # Work profile: the eval letter turns bold yellow unless it is the work account's eval token (initial G).
+    ev_col="$CYAN"; [ -n "$ev_init" ] && [ "$ev_init" != "G" ] && ev_col="${BOLD}${YELLOW}"
+    acct="${BOLD}${CYAN}W${RESET}${CYAN}${acct_init:+·$acct_init}${RESET}${ev_col}${ev_init}${RESET} "
   else
-    acct="${BOLD}${MAGENTA}P${RESET}${MAGENTA}${acct_init:+·$acct_init}${RESET} "
+    ev_col="$MAGENTA"; [ "$ev_init" != "$acct_init" ] && ev_col="${BOLD}${YELLOW}"
+    acct="${BOLD}${MAGENTA}P${RESET}${MAGENTA}${acct_init:+·$acct_init}${RESET}${ev_col}${ev_init}${RESET} "
   fi
 fi
 model_part="${acct}${BOLD}${model}${RESET}"

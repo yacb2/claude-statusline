@@ -80,13 +80,17 @@ want_not "stale 7d is not rendered"                "$out" "7d 40%"
 : > "$TRANSCRIPT"
 
 # ------------------------------------ 2. same window: the higher usage is the newer
-seed "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":29,\"resets_at\":$in_2h}}}"
+# The cached window and the transcript carry the same taken_at, so the tie-break decides.
+seed "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":29,\"resets_at\":$in_2h,\"taken_at\":$((now - 30))}}}"
+printf '{"type":"assistant","timestamp":%s,"message":{"usage":{"input_tokens":2000}}}\n' "$(jq -n --argjson t "$((now - 30))" '$t | todate')" > "$TRANSCRIPT"
 out=$(run "{\"five_hour\":{\"used_percentage\":31,\"resets_at\":$in_2h}}")
 want "payload with higher usage wins" "$out" "5h 31%"
 [ "$(cache_five)" = "31" ] && ok "cache advanced to 31" || bad "cache advanced to 31" "cache five_hour: $(cache_five)"
 
 # ------------------------------------ 3. a newer window wins even at lower usage
-seed "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":90,\"resets_at\":$in_2h}}}"
+# Same taken_at on both sides again: the later resets_at decides.
+seed "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":90,\"resets_at\":$in_2h,\"taken_at\":$((now - 30))}}}"
+printf '{"type":"assistant","timestamp":%s,"message":{"usage":{"input_tokens":2000}}}\n' "$(jq -n --argjson t "$((now - 30))" '$t | todate')" > "$TRANSCRIPT"
 out=$(run "{\"five_hour\":{\"used_percentage\":3,\"resets_at\":$((in_2h + 18000))}}")
 want "later resets_at wins" "$out" "5h 3%"
 
@@ -150,22 +154,23 @@ want_not "depth is not read as 0k"               "$out" "0k/"
 want     "taken_at ignores the API-error entry"  "$out" "7d 1%"
 : > "$TRANSCRIPT"
 
-# ------------------------------------ 9. a session with no transcript yet only fills an empty slot
-# Observed 2026-10-15: a recomed_ws session opened at 09:36 and never prompted had no
-# transcript file, and the old "undated -> now" re-stamped its morning 7d 9% on every
-# 60s refresh over the live 13%, so every status line flapped 13 <-> 9 for hours. A
-# brand-new session looks the same (no file until the first prompt), so it is dated 0
-# too: after an account-wide reset it shows the cached window until its first
-# response, one turn, instead of a stale value winning for as long as it stays open.
+# ------------------------------------ 9. a session with no transcript yet is not merged
+# Observed 2026-10-15: a never-prompted session had no transcript file, and the old
+# "undated -> now" re-stamped its morning 7d 9% on every 60s refresh over the live 13%,
+# so every status line flapped 13 <-> 9 for hours. A brand-new session looks the same (no
+# file until the first prompt), and now it is not merged at all, not even into an empty
+# cache: it shows the cache until its first response, one turn. After a token-account
+# switch such a snapshot may also belong to the previous account
+# (tests/test-billing-account.sh).
 seed "{\"rate_limits\":{\"seven_day\":{\"used_percentage\":13,\"resets_at\":$in_5d,\"taken_at\":$((now - 30))}}}"
 out=$(printf '{"workspace":{"current_dir":"%s"},"transcript_path":"%s/never-written.jsonl","rate_limits":{"seven_day":{"used_percentage":9,"resets_at":%s}}}' "$FIX" "$FIX" "$in_5d" \
   | HOME="$FIX" sh "$SCRIPT" | sed -n '1p' | sed 's/\x1b\[[0-9;]*m//g')
-want "transcript-less snapshot loses to the live cache" "$out" "7d 13%"
+want "transcript-less snapshot is not merged over the live cache" "$out" "7d 13%"
 [ "$(cache_week)" = "13" ] && ok "cache keeps the live 7d" || bad "cache keeps the live 7d" "cache seven_day: $(cache_week)"
 seed '{}'
 out=$(printf '{"workspace":{"current_dir":"%s"},"transcript_path":"%s/never-written.jsonl","rate_limits":{"seven_day":{"used_percentage":9,"resets_at":%s}}}' "$FIX" "$FIX" "$in_5d" \
   | HOME="$FIX" sh "$SCRIPT" | sed -n '1p' | sed 's/\x1b\[[0-9;]*m//g')
-want "transcript-less snapshot fills an empty cache" "$out" "7d 9%"
+want "transcript-less snapshot does not fill an empty cache" "$out" "7d —"
 
 # ------------------------------------ 10. non-scalar payload fields stay one word
 # The payload is read with one jq emitting @sh assignments for eval. @sh expands
@@ -190,16 +195,20 @@ want_not "pre-reset 7d is not rendered"                 "$out" "7d 98%"
 [ "$(cache_week)" = "4" ] && ok "cache drops the pre-reset 7d" || bad "cache drops the pre-reset 7d" "cache seven_day: $(cache_week)"
 : > "$TRANSCRIPT"
 
-# ------------------------------------ 12. a session with no response is dated by its transcript
-# Observed 2026-10-10: a session resumed and never prompted had no assistant entry, so
-# case 9's "undated -> now" re-stamped its stale 7d 25% on every 60s refresh over the
-# live 35%. Its transcript still dates it: the latest timestamped entry (here a system
-# entry a day old). Only an empty transcript (case 9) falls back to now.
+# ------------------------------------ 12. a response-less session is not merged
+# Observed 2026-10-10: a session resumed and never prompted had no assistant entry, and
+# its stale 7d 25% was re-stamped on every 60s refresh over the live 35%. Its transcript
+# holds only non-response entries (here a system entry a day old), so no real response
+# dates the snapshot: it is not merged, whatever the cache holds.
 seed "{\"rate_limits\":{\"seven_day\":{\"used_percentage\":35,\"resets_at\":$in_5d,\"taken_at\":$((now - 60))}}}"
 printf '{"type":"system","timestamp":%s}\n{"type":"cost-state","timestamp":null}\n' "$(iso "$((now - 86400))")" > "$TRANSCRIPT"
 out=$(run "{\"seven_day\":{\"used_percentage\":25,\"resets_at\":$in_5d}}")
-want "response-less session loses to the live snapshot" "$out" "7d 35%"
+want "response-less session is not merged over the live snapshot" "$out" "7d 35%"
 [ "$(cache_week)" = "35" ] && ok "cache keeps the live 7d" || bad "cache keeps the live 7d" "cache seven_day: $(cache_week)"
+seed '{}'
+out=$(run "{\"seven_day\":{\"used_percentage\":25,\"resets_at\":$in_5d}}")
+want "response-less session is not merged into an empty cache" "$out" "7d —"
+[ "$(cache_week)" = "absent" ] && ok "cache stays empty" || bad "cache stays empty" "cache seven_day: $(cache_week)"
 : > "$TRANSCRIPT"
 
 # ------------------------------------ 13. each config dir keeps its own cache

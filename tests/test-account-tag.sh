@@ -4,10 +4,14 @@ unset CLAUDE_CONFIG_DIR   # the suites choose their own config dir; never inheri
 #
 # Contract: the profile in <config dir>/.claude.json (~/.claude.json without
 # CLAUDE_CONFIG_DIR) decides the tag.
-#   email listed in $XDG_CONFIG_HOME/claude-statusline/work-accounts -> "W"
+#   email listed in $XDG_CONFIG_HOME/claude-statusline/work-accounts -> "W·<initial>"
 #     (case and stray spaces/CR in the list are ignored, a substring is not a match)
 #   any other email -> "P·<initial>", the display name's first letter upper-cased,
 #     the email's when the name is missing or empty
+#   a token switch (env.CLAUDE_TOKEN_ACCOUNT in the config dir's settings.json) bills
+#     another account than the login: its first letter replaces the profile initial
+#   the first letter of the account ~/.claude/scripts/eval-account.sh prints (the account
+#     whose token an eval would use) follows the tag when that script exists
 #   no profile, no file -> no tag
 #
 # Self-contained: HOME and XDG_CONFIG_HOME are redirected to a fixture dir.
@@ -39,7 +43,7 @@ profile "$FIX" '{"oauthAccount":{"emailAddress":"zoe@home.example","displayName"
 eq "default dir, personal: P and the upper-cased initial" "$(tag "")" "P·Z "
 
 profile "$FIX/work" '{"oauthAccount":{"emailAddress":"boss@work.example","displayName":"Boss"}}'
-eq "listed email (case, spaces, CR ignored): W, no initial" "$(tag "$FIX/work")" "W "
+eq "listed email (case, spaces, CR ignored): W and the profile initial" "$(tag "$FIX/work")" "W·B "
 
 profile "$FIX/work" '{"oauthAccount":{"emailAddress":"xboss@work.example","displayName":"Yan"}}'
 eq "a longer email holding a listed one is personal" "$(tag "$FIX/work")" "P·Y "
@@ -62,6 +66,18 @@ eq "no profile: no tag" "$(tag "$FIX/work")" ""
 
 rm -f "$FIX/work/.claude.json"
 eq "no account file: no tag" "$(tag "$FIX/work")" ""
+
+profile "$FIX/work" '{"oauthAccount":{"emailAddress":"boss@work.example","displayName":"Boss"}}'
+printf '{"env":{"CLAUDE_TOKEN_ACCOUNT":"alice"}}\n' > "$FIX/work/settings.json"
+eq "token account: its initial replaces the profile initial" "$(tag "$FIX/work")" "W·A "
+rm -f "$FIX/work/settings.json"
+
+mkdir -p "$FIX/.claude/scripts"
+printf '#!/bin/sh\necho carol\n' > "$FIX/.claude/scripts/eval-account.sh"; chmod +x "$FIX/.claude/scripts/eval-account.sh"
+eq "eval account initial follows the work tag" "$(tag "$FIX/work")" "W·BC "
+profile "$FIX/work" '{"oauthAccount":{"emailAddress":"ana@home.example","displayName":"Ana"}}'
+eq "eval account initial follows the personal tag" "$(tag "$FIX/work")" "P·AC "
+rm -f "$FIX/.claude/scripts/eval-account.sh"
 
 rm -f "$LIST"
 profile "$FIX/work" '{"oauthAccount":{"emailAddress":"boss@work.example","displayName":"Boss"}}'
