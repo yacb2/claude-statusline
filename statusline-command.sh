@@ -325,7 +325,7 @@ cached="{}"
 # One jq merges and emits the merged JSON plus the four rendered scalars as
 # shell assignments. If it fails, merged stays as cached (nothing written) and
 # the slots render as placeholders.
-merged=$cached; five=""; five_reset=""; week=""; week_reset=""
+merged=$cached; five=""; five_reset=""; five_taken=""; week=""; week_reset=""; week_taken=""
 eval "$(jq -r -n --argjson a "$cached" --argjson b "$rate_limits" --argjson t "$taken_at" --argjson now "$now" '
   def pick(x; y):
     if x == null then y elif y == null then x
@@ -340,7 +340,7 @@ eval "$(jq -r -n --argjson a "$cached" --argjson b "$rate_limits" --argjson t "$
       seven_day: pick(live($a.seven_day); live($b.seven_day)) }
   | with_entries(select(.value != null))
   | def n: if type == "number" then tostring else "" end;
-    @sh "merged=\(tojson) five=\(.five_hour.used_percentage | n) five_reset=\(.five_hour.resets_at | n) week=\(.seven_day.used_percentage | n) week_reset=\(.seven_day.resets_at | n)"
+    @sh "merged=\(tojson) five=\(.five_hour.used_percentage | n) five_reset=\(.five_hour.resets_at | n) five_taken=\(.five_hour.taken_at | n) week=\(.seven_day.used_percentage | n) week_reset=\(.seven_day.resets_at | n) week_taken=\(.seven_day.taken_at | n)"
 ' 2>/dev/null)"
 if [ "$merged" != "$cached" ]; then
   # Atomic write: several sessions render concurrently.
@@ -384,11 +384,22 @@ if [ -n "$wk_ok" ]; then
   fi
 fi
 
+# A live window is kept until resets_at with no age limit, and nothing may refresh it
+# (every session idle, or every payload dropped by the account-switch guard): on
+# 2026-12-02 a 7d 48% taken 22 h earlier rendered as current. A reading older than 1 h
+# renders dim with its age, " (22h ago)"; one with no taken_at has an unknown age, no marker.
+stale_age() { # <taken_at> -> sets age, no subshell (render budget)
+  age=""
+  case "$1" in ''|0|*[!0-9]*) return ;; esac
+  _a=$((now - $1)); [ "$_a" -gt 3600 ] || return
+  _h=$((_a / 3600))
+  if [ "$_h" -lt 48 ]; then age=" (${_h}h ago)"; else age=" ($((_h / 24))d ago)"; fi
+}
 # Both slots always render, so the line keeps one shape: "5h —" says "no live
 # data for this window", which is a different fact from a window that is missing.
 if [ -n "$five" ]; then
-  c=$(pct_color "$five")
-  rl="${DIM}5h${RESET} ${c}$(printf '%.0f' "$five")%${RESET}"
+  c=$(pct_color "$five"); stale_age "$five_taken"; [ -n "$age" ] && c=$DIM
+  rl="${DIM}5h${RESET} ${c}$(printf '%.0f' "$five")%${age}${RESET}"
   # Reset hour + time remaining: "↻14:30 (2h05m)"
   [ -n "$five_reset" ] && rl="$rl ${DIM}↻$(fmt_epoch "$five_reset" +%H:%M) ($(fmt_left $((five_reset - now))))${RESET}"
 else
@@ -396,8 +407,8 @@ else
 fi
 rl="${rl}${SEP}"
 if [ -n "$week" ]; then
-  c=$(pct_color "$week")
-  rl="${rl}${DIM}7d${RESET} ${c}$(printf '%.0f' "$week")%${RESET}"
+  c=$(pct_color "$week"); stale_age "$week_taken"; [ -n "$age" ] && c=$DIM
+  rl="${rl}${DIM}7d${RESET} ${c}$(printf '%.0f' "$week")%${age}${RESET}"
   # Next weekly reset as day + hour: "↻vie 09:00"
   [ -n "$week_reset" ] && rl="$rl ${DIM}↻$(fmt_epoch "$week_reset" '+%a %H:%M')${RESET}"
 else

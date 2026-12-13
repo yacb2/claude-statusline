@@ -225,5 +225,22 @@ w=$(jq -r '.rate_limits.seven_day.used_percentage // empty' "$FIX/work/rate-limi
 [ "$w" = "77" ] && ok "config dir gets its own cache" || bad "config dir gets its own cache" "work seven_day: [$w]"
 : > "$TRANSCRIPT"
 
+# ------------------------------------ 14. an old reading says its age
+# A live window is kept until resets_at with no age limit, and no session may refresh it
+# (all idle, or every payload dropped by the account-switch guard). On 2026-12-02 a 7d 48%
+# taken 22 h earlier rendered as current for a day. Older than 1 h: dim % plus its age.
+seed "{\"rate_limits\":{\"five_hour\":{\"used_percentage\":30,\"resets_at\":$in_2h,\"taken_at\":$((now - 7300))},\"seven_day\":{\"used_percentage\":48,\"resets_at\":$in_5d,\"taken_at\":$((now - 79300))}}}"
+out=$(run "")
+want "a 22 h old 7d reading shows its age" "$out" "7d 48% (22h ago)"
+want "a 2 h old 5h reading shows its age"  "$out" "5h 30% (2h ago)"
+seed "{\"rate_limits\":{\"seven_day\":{\"used_percentage\":48,\"resets_at\":$in_5d,\"taken_at\":$((now - 266400))}}}"
+want "a 3 day old reading shows days" "$(run "")" "7d 48% (3d ago)"
+seed "{\"rate_limits\":{\"seven_day\":{\"used_percentage\":48,\"resets_at\":$in_5d,\"taken_at\":$((now - 3700))}}}"
+want "just past 1 h is marked" "$(run "")" "7d 48% (1h ago)"
+seed "{\"rate_limits\":{\"seven_day\":{\"used_percentage\":48,\"resets_at\":$in_5d,\"taken_at\":$((now - 3500))}}}"
+want "under 1 h renders unmarked" "$(run "")" "7d 48% ↻"
+seed "{\"rate_limits\":{\"seven_day\":{\"used_percentage\":48,\"resets_at\":$in_5d}}}"
+want "no taken_at (age unknown) renders unmarked" "$(run "")" "7d 48% ↻"
+
 printf '\n%s\n' "$([ "$fails" -eq 0 ] && echo 'ALL PASS' || echo "$fails FAILED")"
 [ "$fails" -eq 0 ]
